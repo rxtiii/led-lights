@@ -78,6 +78,7 @@
   <div class="row">
     <button id="connectBtn" class="primary grow">Connect to strip</button>
   </div>
+  <p class="hint" id="errBox" style="display:none;color:#ff8a80;margin:10px 0 0"></p>
   <label class="s">Brightness <span class="val" id="briVal" style="float:right">100%</span></label>
   <input type="range" id="bri" min="1" max="100" value="100" style="--track:linear-gradient(90deg,#222,#fff)">
 </div>
@@ -156,6 +157,8 @@
       <select id="order" style="font-size:16px;background:var(--card2);color:var(--text);border:0;border-radius:10px;padding:8px">
         <option>RGB</option><option>RBG</option><option>GRB</option><option>GBR</option><option>BRG</option><option>BGR</option>
       </select></div>
+    <div class="toggle"><span>Show all Bluetooth devices<br><span class="hint">Turn on if your strip isn't in the Connect list.</span></span>
+      <input type="checkbox" id="showAll"></div>
     <div class="toggle"><span>Alternative command format<br><span class="hint">Try this if the strip connects but doesn't change.</span></span>
       <input type="checkbox" id="alt"></div>
   </div>
@@ -237,18 +240,36 @@ async function connect(){
   if(!navigator.bluetooth){ toast('Open this page in the Bluefy app'); return; }
   try{
     $('status').textContent='Searching…';
-    device = await navigator.bluetooth.requestDevice({
-      filters:[{namePrefix:'ELK'},{namePrefix:'MELK'},{namePrefix:'LEDBLE'},{namePrefix:'BLEDOM'},{namePrefix:'LED'},{namePrefix:'XSL'}],
-      optionalServices:[0xFFF0, 0xFFE0]
-    });
+    const svcs = [0xFFF0, 0xFFE0, 0xFFD0, 0xFFD5];
+    device = await navigator.bluetooth.requestDevice($('showAll').checked
+      ? {acceptAllDevices:true, optionalServices:svcs}
+      : {filters:[{namePrefix:'ELK'},{namePrefix:'MELK'},{namePrefix:'LEDBLE'},{namePrefix:'BLEDOM'},{namePrefix:'LED'},{namePrefix:'XSL'}],
+         optionalServices:svcs});
     device.addEventListener('gattserverdisconnected', onDisconnect);
-    $('status').textContent='Connecting…';
-    const server = await device.gatt.connect();
+    let server = null, lastErr = null;
+    for(let attempt=1; attempt<=4 && !server; attempt++){
+      $('status').textContent = 'Connecting… (' + attempt + ')';
+      try{ server = await device.gatt.connect(); }
+      catch(e){ lastErr = e; await new Promise(r=>setTimeout(r, 700)); }
+    }
+    if(!server) throw lastErr || new Error('Could not reach the strip');
+    await new Promise(r=>setTimeout(r, 300));
     charac = null;
-    for(const [svc, ch] of [[0xFFF0,0xFFF3],[0xFFE0,0xFFE1]]){
+    for(const [svc, ch] of [[0xFFF0,0xFFF3],[0xFFE0,0xFFE1],[0xFFD5,0xFFD9]]){
       try{ const s = await server.getPrimaryService(svc); charac = await s.getCharacteristic(ch); break; }catch(e){}
     }
-    if(!charac) throw new Error('No LED control found on this device');
+    if(!charac){
+      // last resort: use the first writable characteristic we can find
+      try{
+        for(const s of await server.getPrimaryServices()){
+          for(const c of await s.getCharacteristics()){
+            if(c.properties.write || c.properties.writeWithoutResponse){ charac = c; break; }
+          }
+          if(charac) break;
+        }
+      }catch(e){}
+    }
+    if(!charac) throw new Error('Connected, but found no LED control on this device');
     $('status').textContent='Connected'; $('status').classList.add('on');
     $('connectBtn').textContent='Disconnect';
     toast('Connected to ' + (device.name||'strip'));
@@ -258,7 +279,11 @@ async function connect(){
   }catch(e){
     console.warn(e);
     $('status').textContent='Not connected'; $('status').classList.remove('on');
-    if(e && e.name !== 'NotFoundError') toast(e.message || 'Connection failed');
+    if(e && e.name !== 'NotFoundError'){
+      const msg = (e.name||'Error') + ': ' + (e.message||'no details');
+      $('errBox').textContent = 'Last error: ' + msg; $('errBox').style.display='block';
+      toast('Connection failed – see message under the Connect button');
+    }
   }
 }
 function onDisconnect(){
