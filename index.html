@@ -236,15 +236,19 @@ async function pump(){
   pump();
 }
 
+const uuid = n => '0000' + n.toString(16).padStart(4,'0') + '-0000-1000-8000-00805f9b34fb';
+let stage = '';
 async function connect(){
   if(!navigator.bluetooth){ toast('Open this page in the Bluefy app'); return; }
   try{
+    stage = 'opening the device list';
     $('status').textContent='Searching…';
-    const svcs = [0xFFF0, 0xFFE0, 0xFFD0, 0xFFD5];
+    const svcs = [0xFFF0, 0xFFE0, 0xFFD0, 0xFFD5].map(uuid);
     device = await navigator.bluetooth.requestDevice($('showAll').checked
       ? {acceptAllDevices:true, optionalServices:svcs}
       : {filters:[{namePrefix:'ELK'},{namePrefix:'MELK'},{namePrefix:'LEDBLE'},{namePrefix:'BLEDOM'},{namePrefix:'LED'},{namePrefix:'XSL'}],
          optionalServices:svcs});
+    stage = 'connecting to ' + (device.name || 'the strip');
     device.addEventListener('gattserverdisconnected', onDisconnect);
     let server = null, lastErr = null;
     for(let attempt=1; attempt<=4 && !server; attempt++){
@@ -254,9 +258,10 @@ async function connect(){
     }
     if(!server) throw lastErr || new Error('Could not reach the strip');
     await new Promise(r=>setTimeout(r, 300));
+    stage = 'finding the LED controls';
     charac = null;
     for(const [svc, ch] of [[0xFFF0,0xFFF3],[0xFFE0,0xFFE1],[0xFFD5,0xFFD9]]){
-      try{ const s = await server.getPrimaryService(svc); charac = await s.getCharacteristic(ch); break; }catch(e){}
+      try{ const s = await server.getPrimaryService(uuid(svc)); charac = await s.getCharacteristic(uuid(ch)); break; }catch(e){}
     }
     if(!charac){
       // last resort: use the first writable characteristic we can find
@@ -279,9 +284,10 @@ async function connect(){
   }catch(e){
     console.warn(e);
     $('status').textContent='Not connected'; $('status').classList.remove('on');
-    if(e && e.name !== 'NotFoundError'){
-      const msg = (e.name||'Error') + ': ' + (e.message||'no details');
-      $('errBox').textContent = 'Last error: ' + msg; $('errBox').style.display='block';
+    if(!(e && e.name === 'NotFoundError')){
+      let detail = '';
+      try{ detail = (e && (e.name||'') + ' ' + (e.message||'')).trim() || String(e) || JSON.stringify(e); }catch(_){ detail = String(e); }
+      $('errBox').textContent = 'v3 · Failed while ' + stage + ' · ' + (detail || 'no details'); $('errBox').style.display='block';
       toast('Connection failed – see message under the Connect button');
     }
   }
